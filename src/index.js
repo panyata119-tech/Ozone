@@ -88,7 +88,7 @@ async function handleMessage(event) {
       saveState(); logEvent({ type: "guard", groupId, userId, enabled: gs.enabled });
       return reply(event.replyToken, `ระบบป้องกัน${gs.enabled ? "เปิด" : "ปิด"}แล้ว`);
     }
-    if (action === "status") return reply(event.replyToken, `สถานะ: ${gs.enabled ? "เปิด" : "ปิด"}\nกรองลิงก์: ${LINK_BLOCK ? "เปิด" : "ปิด"}\nคำต้องห้าม: ${gs.blockedWords.join(", ") || "ไม่มี"}\nคำสั่ง: !guard on/off, !bad add/remove, !log, !myid`);
+    if (action === "status") return reply(event.replyToken, `สถานะ: ${gs.enabled ? "เปิด" : "ปิด"}\nกรองลิงก์: ${LINK_BLOCK ? "เปิด" : "ปิด"}\nคำต้องห้าม: ${gs.blockedWords.join(", ") || "ไม่มี"}\nคำสั่ง: !guard on/off, !bad add/remove, !warnings, !resetwarn USER_ID, !log, !myid`);
     if (action === "bad" && args[0] === "add") {
       const word = args.slice(1).join(" ").trim();
       if (!word) return reply(event.replyToken, "วิธีใช้: !bad add คำ");
@@ -101,10 +101,34 @@ async function handleMessage(event) {
       gs.blockedWords = gs.blockedWords.filter(w => w !== word);
       saveState(); return reply(event.replyToken, `นำคำออกจากรายการ: ${word}`);
     }
+    if (action === "warnings") {
+      const prefix = `${groupId}:`;
+      const rows = Object.entries(state.warnings)
+        .filter(([key, count]) => key.startsWith(prefix) && Number(count) > 0)
+        .map(([key, count]) => ({ userId: key.slice(prefix.length), count: Number(count) }))
+        .sort((a, b) => b.count - a.count);
+      const summary = rows.slice(0, 15).map((x, i) => `${i + 1}. ${x.userId} — ${x.count} ครั้ง`).join("\n");
+      return reply(event.replyToken, rows.length ? `รายการคำเตือนในกลุ่มนี้ (${rows.length} คน)\\n${summary}${rows.length > 15 ? "\\nแสดง 15 รายการแรก" : ""}` : "ยังไม่มีสมาชิกที่ได้รับคำเตือนในกลุ่มนี้");
+    }
+    if (action === "resetwarn") {
+      const targetUserId = args[0];
+      if (!targetUserId) return reply(event.replyToken, "วิธีใช้: !resetwarn LINE_USER_ID");
+      const targetKey = `${groupId}:${targetUserId}`;
+      const previousCount = Number(state.warnings[targetKey] || 0);
+      delete state.warnings[targetKey];
+      delete state.notified[targetKey];
+      saveState();
+      logEvent({ type: "warning_reset", groupId, userId, targetUserId, previousCount });
+      return reply(event.replyToken, `ล้างคำเตือนของ ${targetUserId} แล้ว (เดิม ${previousCount} ครั้ง)`);
+    }
     if (action === "log") {
       let rows = [];
-      try { rows = fs.readFileSync(LOG_FILE, "utf8").split("\n").filter(Boolean).slice(-8); } catch {}
-      const summary = rows.map(r => { const x = JSON.parse(r); return `${x.at} | ${x.type || "event"} | ${x.reason || (x.enabled === undefined ? "" : x.enabled)}`; }).join("\n");
+      try { rows = fs.readFileSync(LOG_FILE, "utf8").split("\\n").filter(Boolean).slice(-8); } catch {}
+      const summary = rows.map(r => {
+        const x = JSON.parse(r);
+        const detail = x.reason || (x.enabled === undefined ? "" : `guard ${x.enabled ? "on" : "off"}`) || (x.targetUserId ? `ล้างคำเตือน ${x.targetUserId} (${x.previousCount || 0})` : "");
+        return `${x.at} | ${x.type || "event"} | ${x.userId || "-"} | ${detail}`;
+      }).join("\\n");
       return reply(event.replyToken, summary || "ยังไม่มีบันทึกเหตุการณ์");
     }
     return reply(event.replyToken, "คำสั่งไม่ถูกต้อง พิมพ์ !status เพื่อดูคำสั่ง");
@@ -128,7 +152,7 @@ async function handleMessage(event) {
     await reply(event.replyToken, `⚠️ ตรวจพบพฤติกรรมที่อาจผิดกฎ (${reason})\nเตือนครั้งที่ ${count}\nกรุณาปฏิบัติตามกฎของกลุ่ม`);
     if (count >= WARN_LIMIT && !state.notified[key]) {
       state.notified[key] = true; saveState();
-      await push(groupId, `แจ้งผู้ดูแล: สมาชิกมีการแจ้งเตือนครบ ${count} ครั้ง กรุณาตรวจสอบด้วยตนเอง`);
+      await push(groupId, `แจ้งผู้ดูแล: สมาชิกมีการแจ้งเตือนครบ ${count} ครั้ง\\nLINE User ID: ${userId}\\nกรุณาตรวจสอบด้วยตนเอง หากจัดการแล้วสามารถใช้ !resetwarn ${userId} เพื่อล้างคำเตือน`);
     }
   } else saveState();
 }
